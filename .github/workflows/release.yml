@@ -1,0 +1,72 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release-macos:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release version
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Run mandatory security & privacy audit (source + history)
+        run: |
+          chmod +x Scripts/security_check.sh
+          ./Scripts/security_check.sh --ci
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Build MemPulse.app, DMG, ZIP, and SHA256SUMS
+        env:
+          VERSION_OVERRIDE: ${{ steps.meta.outputs.version }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          chmod +x Scripts/build_app.sh Scripts/generate_icon.swift
+          ./Scripts/build_app.sh
+
+      - name: Audit compiled release bundle before publishing
+        run: ./Scripts/security_check.sh --ci --check-dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ARCH="$(uname -m)"
+          VERSION="${{ steps.meta.outputs.version }}"
+          TAG="${{ steps.meta.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "dist/MemPulse-${VERSION}-${ARCH}.dmg" \
+              "dist/MemPulse-${VERSION}-${ARCH}.zip" \
+              "dist/SHA256SUMS.txt" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "dist/MemPulse-${VERSION}-${ARCH}.dmg" \
+              "dist/MemPulse-${VERSION}-${ARCH}.zip" \
+              "dist/SHA256SUMS.txt" \
+              --title "MemPulse ${TAG}" \
+              --generate-notes
+          fi
