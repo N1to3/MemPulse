@@ -16,7 +16,7 @@ public struct PreferencesView: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                // Section 1: Menu bar & appearance
+                // Section 1: Menu bar, appearance & shortcuts
                 sectionHeader(strings.sectionMenuBar, icon: "menubar.rectangle")
 
                 VStack(spacing: 10) {
@@ -28,7 +28,7 @@ public struct PreferencesView: View {
                         }
                         .labelsHidden()
                         .pickerStyle(.menu)
-                        .frame(width: 185)
+                        .frame(width: 196)
                     }
 
                     Divider().opacity(0.4)
@@ -72,6 +72,15 @@ public struct PreferencesView: View {
 
                     Divider().opacity(0.4)
 
+                    settingRow(label: strings.globalHotKeysLabel) {
+                        Toggle("", isOn: $settings.globalHotKeysEnabled)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+
+                    Divider().opacity(0.4)
+
                     settingRow(label: strings.showInDockLabel) {
                         Toggle("", isOn: $settings.showInDock)
                             .labelsHidden()
@@ -90,7 +99,7 @@ public struct PreferencesView: View {
                 }
                 .glassCard(cornerRadius: 12, padding: 11)
 
-                // Section 2: Smart Automation & Alerts
+                // Section 2: Smart Cleaning & Alerts
                 sectionHeader(strings.sectionAutomation, icon: "bolt.badge.automatic.fill")
 
                 VStack(spacing: 10) {
@@ -138,6 +147,15 @@ public struct PreferencesView: View {
                                 .buttonStyle(.plain)
                             }
                         }
+                    }
+
+                    Divider().opacity(0.4)
+
+                    settingRow(label: strings.smartCleanIdleLabel) {
+                        Toggle("", isOn: $settings.smartCleanIncludeIdleApps)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
                     }
 
                     Divider().opacity(0.4)
@@ -391,6 +409,8 @@ public struct PreferencesView: View {
         HStack {
             Text(label)
                 .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.86)
             Spacer(minLength: 8)
             control()
         }

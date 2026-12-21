@@ -2,8 +2,9 @@ import Foundation
 import AppKit
 
 public enum MenuBarStyle: String, CaseIterable, Codable, Sendable, Identifiable {
-    case iconAndAvailable
     case miniGaugeAndAvailable
+    case dualLineStats
+    case iconAndAvailable
     case iconAndUsedPercent
     case usedSlashTotal
     case iconOnly
@@ -49,6 +50,71 @@ public enum AppLanguage: String, CaseIterable, Codable, Sendable, Identifiable {
 public enum GaugeDisplayMetric: String, CaseIterable, Codable, Sendable {
     case available
     case usedPercent
+    case pressurePercent
+
+    public var next: GaugeDisplayMetric {
+        switch self {
+        case .available: return .usedPercent
+        case .usedPercent: return .pressurePercent
+        case .pressurePercent: return .available
+        }
+    }
+}
+
+/// Centralized layout sizing contract shared between NSPopover, Standalone NSWindow, and SwiftUI containers
+/// to guarantee zero clipping or stale sizing when toggling Compact, Detailed, or Preferences views.
+public enum PanelLayoutMetrics {
+    public static let detailedWidth: CGFloat = 406
+    public static let detailedHeight: CGFloat = 742
+
+    public static let preferencesWidth: CGFloat = 406
+    public static let preferencesHeight: CGFloat = 682
+
+    public static let compactWidth: CGFloat = 338
+    public static let compactBaseHeight: CGFloat = 322
+
+    public static func compactHeight(hasUpdateBanner: Bool, hasCleanSummary: Bool) -> CGFloat {
+        var h = compactBaseHeight
+        if hasUpdateBanner { h += 52 }
+        if hasCleanSummary { h += 42 }
+        return h
+    }
+
+    public static func popoverSize(
+        layoutMode: LayoutMode,
+        showPreferences: Bool,
+        hasUpdateBanner: Bool = false,
+        hasCleanSummary: Bool = false
+    ) -> NSSize {
+        if showPreferences {
+            return NSSize(width: preferencesWidth, height: preferencesHeight)
+        }
+        switch layoutMode {
+        case .detailed:
+            return NSSize(width: detailedWidth, height: detailedHeight)
+        case .compact:
+            return NSSize(
+                width: compactWidth,
+                height: compactHeight(hasUpdateBanner: hasUpdateBanner, hasCleanSummary: hasCleanSummary)
+            )
+        }
+    }
+
+    public static func standaloneWindowContentSize(
+        layoutMode: LayoutMode,
+        showPreferences: Bool,
+        hasUpdateBanner: Bool = false,
+        hasCleanSummary: Bool = false
+    ) -> NSSize {
+        let base = popoverSize(
+            layoutMode: layoutMode,
+            showPreferences: showPreferences,
+            hasUpdateBanner: hasUpdateBanner,
+            hasCleanSummary: hasCleanSummary
+        )
+        // Extra 18pt top clearance for native macOS window traffic lights
+        return NSSize(width: base.width + 10, height: base.height + 18)
+    }
 }
 
 @MainActor
@@ -97,6 +163,11 @@ public final class AppSettings: ObservableObject {
         didSet { defaults.set(autoCleanThresholdGB, forKey: Keys.autoCleanThresholdGB) }
     }
 
+    /// When enabled, Smart Clean also gracefully quits flagged long-idle apps
+    @Published public var smartCleanIncludeIdleApps: Bool {
+        didSet { defaults.set(smartCleanIncludeIdleApps, forKey: Keys.smartCleanIncludeIdleApps) }
+    }
+
     @Published public var lowMemoryAlertEnabled: Bool {
         didSet { defaults.set(lowMemoryAlertEnabled, forKey: Keys.lowMemoryAlertEnabled) }
     }
@@ -122,6 +193,10 @@ public final class AppSettings: ObservableObject {
         didSet { defaults.set(floatingWindowPinned, forKey: Keys.floatingWindowPinned) }
     }
 
+    @Published public var globalHotKeysEnabled: Bool {
+        didSet { defaults.set(globalHotKeysEnabled, forKey: Keys.globalHotKeysEnabled) }
+    }
+
     @Published public var launchAtLogin: Bool {
         didSet {
             defaults.set(launchAtLogin, forKey: Keys.launchAtLogin)
@@ -142,12 +217,14 @@ public final class AppSettings: ObservableObject {
         static let refreshInterval = "mempulse.refreshInterval"
         static let autoCleanEnabled = "mempulse.autoCleanEnabled"
         static let autoCleanThresholdGB = "mempulse.autoCleanThresholdGB"
+        static let smartCleanIncludeIdleApps = "mempulse.smartCleanIncludeIdleApps"
         static let lowMemoryAlertEnabled = "mempulse.lowMemoryAlertEnabled"
         static let idleAlertEnabled = "mempulse.idleAlertEnabled"
         static let idleThresholdMinutes = "mempulse.idleThresholdMinutes"
         static let idleWhitelist = "mempulse.idleWhitelist"
         static let showInDock = "mempulse.showInDock"
         static let floatingWindowPinned = "mempulse.floatingWindowPinned"
+        static let globalHotKeysEnabled = "mempulse.globalHotKeysEnabled"
         static let launchAtLogin = "mempulse.launchAtLogin"
         static let autoCheckUpdates = "mempulse.autoCheckUpdates"
     }
@@ -167,6 +244,7 @@ public final class AppSettings: ObservableObject {
         self.autoCleanEnabled = defaults.object(forKey: Keys.autoCleanEnabled) as? Bool ?? false
         let savedThreshold = defaults.double(forKey: Keys.autoCleanThresholdGB)
         self.autoCleanThresholdGB = savedThreshold > 0 ? savedThreshold : 2.0
+        self.smartCleanIncludeIdleApps = defaults.object(forKey: Keys.smartCleanIncludeIdleApps) as? Bool ?? false
 
         self.lowMemoryAlertEnabled = defaults.object(forKey: Keys.lowMemoryAlertEnabled) as? Bool ?? true
         self.idleAlertEnabled = defaults.object(forKey: Keys.idleAlertEnabled) as? Bool ?? true
@@ -182,6 +260,7 @@ public final class AppSettings: ObservableObject {
 
         self.showInDock = defaults.object(forKey: Keys.showInDock) as? Bool ?? false
         self.floatingWindowPinned = defaults.object(forKey: Keys.floatingWindowPinned) as? Bool ?? false
+        self.globalHotKeysEnabled = defaults.object(forKey: Keys.globalHotKeysEnabled) as? Bool ?? true
         self.launchAtLogin = defaults.object(forKey: Keys.launchAtLogin) as? Bool ?? LaunchAgentManager.isEnabled()
         self.autoCheckUpdates = defaults.object(forKey: Keys.autoCheckUpdates) as? Bool ?? true
     }
@@ -202,12 +281,14 @@ public final class AppSettings: ObservableObject {
         refreshInterval = 2.0
         autoCleanEnabled = false
         autoCleanThresholdGB = 2.0
+        smartCleanIncludeIdleApps = false
         lowMemoryAlertEnabled = true
         idleAlertEnabled = true
         idleThresholdMinutes = 30
         idleWhitelist = Self.defaultWhitelistedBundleIDs
         showInDock = false
         floatingWindowPinned = false
+        globalHotKeysEnabled = true
         autoCheckUpdates = true
     }
 }

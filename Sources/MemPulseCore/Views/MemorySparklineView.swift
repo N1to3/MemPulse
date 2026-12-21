@@ -6,6 +6,7 @@ public struct MemorySparklineView: View {
     let language: AppLanguage
 
     @Environment(\.colorScheme) private var colorScheme
+    @ViewState private var hoverIndex: Int?
 
     public init(history: [MemoryHistoryPoint], snapshot: MemorySnapshot, language: AppLanguage) {
         self.history = history
@@ -14,6 +15,11 @@ public struct MemorySparklineView: View {
     }
 
     private var strings: L10n { L10n(language) }
+
+    private var inspectedPoint: MemoryHistoryPoint? {
+        guard let idx = hoverIndex, history.indices.contains(idx) else { return nil }
+        return history[idx]
+    }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -35,51 +41,91 @@ public struct MemorySparklineView: View {
 
                 Spacer()
 
-                Text("\(strings.pressureLabel) \(snapshot.pressurePercent)%")
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                if let pt = inspectedPoint {
+                    Text("\(strings.pressureLabel) \(Int((pt.pressureRatio * 100).rounded()))%")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(ThemePalette.appMemory)
+                } else {
+                    Text("\(strings.pressureLabel) \(snapshot.pressurePercent)%")
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
             }
 
-            // Key summary stats
+            // Key summary stats (switches smoothly to historical point when scrubbing!)
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(strings.usedLabel)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Text(ByteFormatter.format(snapshot.usedBytes, decimals: 2))
-                        .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                }
+                if let pt = inspectedPoint {
+                    let histUsedBytes = UInt64((pt.usedRatio * Double(snapshot.totalBytes)).rounded())
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("\(strings.usedLabel) (\(Int((pt.usedRatio * 100).rounded()))%)")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(ThemePalette.appMemory)
+                        Text(ByteFormatter.format(histUsedBytes, decimals: 2))
+                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                    }
 
-                Divider()
-                    .frame(height: 22)
+                    Divider()
+                        .frame(height: 22)
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(strings.freeLabel)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Text(ByteFormatter.format(snapshot.freeBytes, decimals: 2))
-                        .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                        .monospacedDigit()
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(strings.availableLabel)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(ThemePalette.cachedFiles)
+                        Text(ByteFormatter.format(pt.availableBytes, decimals: 2))
+                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(strings.usedLabel)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text(ByteFormatter.format(snapshot.usedBytes, decimals: 2))
+                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                    }
+
+                    Divider()
+                        .frame(height: 22)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(strings.freeLabel)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text(ByteFormatter.format(snapshot.freeBytes, decimals: 2))
+                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                    }
                 }
             }
 
-            // Live 60-point gradient area sparkline
+            // Live 60-point interactive gradient area sparkline
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(strings.liveTrendTitle)
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.tertiary)
                     Spacer()
-                    Text(strings.lastWindow)
-                        .font(.system(size: 9.5, weight: .regular))
-                        .foregroundStyle(.tertiary)
+                    if let pt = inspectedPoint {
+                        let secs = max(0, Int(snapshot.timestamp.timeIntervalSince(pt.timestamp).rounded()))
+                        Text(strings.secondsAgo(secs))
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(ThemePalette.appMemory)
+                    } else {
+                        Text(strings.lastWindow)
+                            .font(.system(size: 9.5, weight: .regular))
+                            .foregroundStyle(.tertiary)
+                    }
                 }
 
                 SparklineCanvas(
                     points: history.map(\.usedRatio),
                     pressurePoints: history.map(\.pressureRatio),
+                    hoverIndex: $hoverIndex,
                     accentColor: ThemePalette.appMemory,
                     pressureColor: ThemePalette.pressureColor(snapshot.pressureLevel),
                     gridColor: colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.06)
@@ -93,6 +139,7 @@ public struct MemorySparklineView: View {
 private struct SparklineCanvas: View {
     let points: [Double]
     let pressurePoints: [Double]
+    @Binding var hoverIndex: Int?
     let accentColor: Color
     let pressureColor: Color
     let gridColor: Color
@@ -119,7 +166,7 @@ private struct SparklineCanvas: View {
                 smoothPath(values: displayPoints, width: w, height: h, closed: true)
                     .fill(
                         LinearGradient(
-                            colors: [accentColor.opacity(0.28), accentColor.opacity(0.02)],
+                            colors: [accentColor.opacity(0.30), accentColor.opacity(0.02)],
                             startPoint: .top,
                             endPoint: .bottom
                         )
@@ -136,11 +183,31 @@ private struct SparklineCanvas: View {
                 smoothPath(values: displayPoints, width: w, height: h, closed: false)
                     .stroke(
                         accentColor,
-                        style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
+                        style: StrokeStyle(lineWidth: 1.85, lineCap: .round, lineJoin: .round)
                     )
 
-                // Live tip dot
-                if let lastVal = displayPoints.last {
+                // Interactive hover crosshair or live tip dot
+                if let idx = hoverIndex, points.count >= 2, points.indices.contains(idx) {
+                    let stepX = w / CGFloat(points.count - 1)
+                    let x = CGFloat(idx) * stepX
+                    let val = min(1.0, max(0.0, points[idx]))
+                    let y = h - CGFloat(val) * (h - 6) - 3
+
+                    Path { p in
+                        p.move(to: CGPoint(x: x, y: 0))
+                        p.addLine(to: CGPoint(x: x, y: h))
+                    }
+                    .stroke(accentColor.opacity(0.45), style: StrokeStyle(lineWidth: 1.0, dash: [2, 2]))
+
+                    Circle()
+                        .fill(accentColor)
+                        .frame(width: 6.5, height: 6.5)
+                        .overlay {
+                            Circle().stroke(Color.white, lineWidth: 1.4)
+                        }
+                        .shadow(color: accentColor.opacity(0.5), radius: 3)
+                        .position(x: x, y: y)
+                } else if let lastVal = displayPoints.last {
                     let y = h - CGFloat(min(1, max(0, lastVal))) * (h - 6) - 3
                     Circle()
                         .fill(accentColor)
@@ -150,6 +217,21 @@ private struct SparklineCanvas: View {
                                 .stroke(Color.white.opacity(0.9), lineWidth: 1.2)
                         }
                         .position(x: w - 2, y: y)
+                }
+            }
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let location):
+                    guard points.count >= 2, w > 0 else {
+                        hoverIndex = nil
+                        return
+                    }
+                    let ratio = min(1.0, max(0.0, location.x / w))
+                    let idx = Int((ratio * CGFloat(points.count - 1)).rounded())
+                    hoverIndex = min(points.count - 1, max(0, idx))
+                case .ended:
+                    hoverIndex = nil
                 }
             }
         }

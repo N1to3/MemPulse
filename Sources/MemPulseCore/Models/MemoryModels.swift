@@ -30,6 +30,11 @@ public struct SwapUsageInfo: Sendable, Equatable {
         self.isEncrypted = isEncrypted
     }
 
+    public var usedRatio: Double {
+        guard totalBytes > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(usedBytes) / Double(totalBytes)))
+    }
+
     public static let empty = SwapUsageInfo(totalBytes: 0, usedBytes: 0, freeBytes: 0, isEncrypted: false)
 }
 
@@ -124,6 +129,16 @@ public struct MemorySnapshot: Sendable, Equatable {
     public var compressionRatio: Double? {
         guard compressedBytes > 0, storedInCompressorBytes > compressedBytes else { return nil }
         return Double(storedInCompressorBytes) / Double(compressedBytes)
+    }
+
+    /// Physical RAM saved by macOS VM compressor
+    public var compressedSavedBytes: UInt64 {
+        storedInCompressorBytes > compressedBytes ? (storedInCompressorBytes - compressedBytes) : 0
+    }
+
+    /// Estimated cache & purgeable pool reclaimable without terminating apps
+    public var reclaimableCacheEstimateBytes: UInt64 {
+        cachedFilesBytes
     }
 
     public var appRatio: Double {
@@ -238,6 +253,7 @@ public struct AppMemoryGroup: Identifiable, Sendable, Equatable {
     public let primaryPid: Int32
     public let childProcesses: [ProcessMemoryItem]
     public let totalMemoryBytes: UInt64
+    public let memoryDeltaBytes: Int64
     public let isUserApplication: Bool
     public let isCurrentProcess: Bool
 
@@ -249,6 +265,7 @@ public struct AppMemoryGroup: Identifiable, Sendable, Equatable {
         primaryPid: Int32,
         childProcesses: [ProcessMemoryItem],
         totalMemoryBytes: UInt64,
+        memoryDeltaBytes: Int64 = 0,
         isUserApplication: Bool,
         isCurrentProcess: Bool
     ) {
@@ -259,6 +276,7 @@ public struct AppMemoryGroup: Identifiable, Sendable, Equatable {
         self.primaryPid = primaryPid
         self.childProcesses = childProcesses
         self.totalMemoryBytes = totalMemoryBytes
+        self.memoryDeltaBytes = memoryDeltaBytes
         self.isUserApplication = isUserApplication
         self.isCurrentProcess = isCurrentProcess
     }
@@ -267,12 +285,36 @@ public struct AppMemoryGroup: Identifiable, Sendable, Equatable {
         childProcesses.count
     }
 
+    /// Flags rapid footprint growth (>= +300 MB over recent window and >= 450 MB total)
+    public var isRapidlyGrowing: Bool {
+        memoryDeltaBytes >= 300 * 1024 * 1024 && totalMemoryBytes >= 450 * 1024 * 1024
+    }
+
+    public var canRestartApp: Bool {
+        isUserApplication && !isProtectedSystemProcess && appBundlePath != nil
+    }
+
     public var isProtectedSystemProcess: Bool {
         if primaryPid <= 1 || isCurrentProcess { return true }
         if ProcessMemoryItem.protectedProcessNames.contains(name) { return true }
         if let bid = bundleIdentifier, ProcessMemoryItem.protectedBundleIDs.contains(bid) { return true }
         if let path = appBundlePath, path.hasPrefix("/System/Library/CoreServices/loginwindow") { return true }
         return false
+    }
+
+    public func withMemoryDelta(_ delta: Int64) -> AppMemoryGroup {
+        AppMemoryGroup(
+            id: id,
+            name: name,
+            bundleIdentifier: bundleIdentifier,
+            appBundlePath: appBundlePath,
+            primaryPid: primaryPid,
+            childProcesses: childProcesses,
+            totalMemoryBytes: totalMemoryBytes,
+            memoryDeltaBytes: delta,
+            isUserApplication: isUserApplication,
+            isCurrentProcess: isCurrentProcess
+        )
     }
 }
 
@@ -313,38 +355,82 @@ public struct IdleAppInfo: Identifiable, Sendable, Equatable {
     }
 }
 
-public enum MemoryCleanMode: Sendable, Equatable {
+public enum MemoryCleanMode: String, Sendable, Equatable {
     case quickRefresh
     case deepPurge
+    case smartClean
 }
 
-public struct MemoryCleanResult: Sendable, Equatable {
+public enum MemoryCleanStage: Sendable, Equatable {
+    case preparing
+    case quittingIdleApps
+    case reclaimingHeap
+    case evictingCache
+    case purgingKernel
+    case verifying
+}
+
+public enum MemoryCleanStopReason: Sendable, Equatable {
+    case completed
+    case cachePlateauReached
+    case safetyGuardProtected
+    case cancelled
+}
+
+public struct MemoryCleanResult: Identifiable, Sendable, Equatable {
+    public let id: UUID
     public let mode: MemoryCleanMode
     public let beforeAvailableBytes: UInt64
     public let afterAvailableBytes: UInt64
     public let beforeFreeBytes: UInt64
     public let afterFreeBytes: UInt64
+    public let beforeCachedBytes: UInt64
+    public let afterCachedBytes: UInt64
+    public let beforeCompressedBytes: UInt64
+    public let afterCompressedBytes: UInt64
+    public let beforePressurePercent: Int
+    public let afterPressurePercent: Int
+    public let quitIdleAppCount: Int
+    public let stopReason: MemoryCleanStopReason
     public let durationSeconds: TimeInterval
     public let timestamp: Date
     public let wasCancelled: Bool
     public let errorMessage: String?
 
     public init(
+        id: UUID = UUID(),
         mode: MemoryCleanMode,
         beforeAvailableBytes: UInt64,
         afterAvailableBytes: UInt64,
         beforeFreeBytes: UInt64,
         afterFreeBytes: UInt64,
+        beforeCachedBytes: UInt64 = 0,
+        afterCachedBytes: UInt64 = 0,
+        beforeCompressedBytes: UInt64 = 0,
+        afterCompressedBytes: UInt64 = 0,
+        beforePressurePercent: Int = 0,
+        afterPressurePercent: Int = 0,
+        quitIdleAppCount: Int = 0,
+        stopReason: MemoryCleanStopReason = .completed,
         durationSeconds: TimeInterval,
         timestamp: Date = Date(),
         wasCancelled: Bool = false,
         errorMessage: String? = nil
     ) {
+        self.id = id
         self.mode = mode
         self.beforeAvailableBytes = beforeAvailableBytes
         self.afterAvailableBytes = afterAvailableBytes
         self.beforeFreeBytes = beforeFreeBytes
         self.afterFreeBytes = afterFreeBytes
+        self.beforeCachedBytes = beforeCachedBytes
+        self.afterCachedBytes = afterCachedBytes
+        self.beforeCompressedBytes = beforeCompressedBytes
+        self.afterCompressedBytes = afterCompressedBytes
+        self.beforePressurePercent = beforePressurePercent
+        self.afterPressurePercent = afterPressurePercent
+        self.quitIdleAppCount = quitIdleAppCount
+        self.stopReason = wasCancelled ? .cancelled : stopReason
         self.durationSeconds = durationSeconds
         self.timestamp = timestamp
         self.wasCancelled = wasCancelled
@@ -359,9 +445,17 @@ public struct MemoryCleanResult: Sendable, Equatable {
         afterFreeBytes > beforeFreeBytes ? afterFreeBytes - beforeFreeBytes : 0
     }
 
-    /// Best human-meaningful reclaimed metric (prefer available gain, fall back to free gain when caches were dropped)
+    public var flushedCacheBytes: UInt64 {
+        beforeCachedBytes > afterCachedBytes ? beforeCachedBytes - afterCachedBytes : 0
+    }
+
+    public var pressureDrop: Int {
+        max(0, beforePressurePercent - afterPressurePercent)
+    }
+
+    /// Best human-meaningful reclaimed metric across available gain, free page gain, and purged stale file cache
     public var reportedReclaimedBytes: UInt64 {
-        max(reclaimedAvailableBytes, reclaimedFreeBytes)
+        max(reclaimedAvailableBytes, max(reclaimedFreeBytes, flushedCacheBytes))
     }
 }
 
@@ -382,6 +476,12 @@ public enum ByteFormatter {
         } else {
             return "\(bytes) B"
         }
+    }
+
+    public static func formatSignedDelta(_ signedBytes: Int64) -> String {
+        let prefix = signedBytes >= 0 ? "+" : "-"
+        let magnitude = UInt64(signedBytes >= 0 ? signedBytes : -signedBytes)
+        return prefix + format(magnitude, decimals: 1)
     }
 
     public static func formatCompactMenuBar(_ bytes: UInt64) -> String {

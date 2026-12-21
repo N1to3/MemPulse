@@ -26,6 +26,14 @@ public enum StatusBarIconRenderer {
             let label = " " + ByteFormatter.formatCompactMenuBar(snapshot.availableBytes)
             button.attributedTitle = NSAttributedString(string: label, attributes: textAttrs)
 
+        case .dualLineStats:
+            button.image = drawDualLineStats(
+                snapshot: snapshot,
+                isCleaning: isCleaning
+            )
+            button.imagePosition = .imageOnly
+            button.attributedTitle = NSAttributedString(string: "")
+
         case .iconAndAvailable:
             button.image = drawChipSymbol(pressureLevel: snapshot.pressureLevel, isCleaning: isCleaning)
             button.imagePosition = .imageLeading
@@ -58,7 +66,61 @@ public enum StatusBarIconRenderer {
 
         let usedStr = ByteFormatter.format(snapshot.usedBytes, decimals: 1)
         let availStr = ByteFormatter.format(snapshot.availableBytes, decimals: 1)
-        button.toolTip = "MemPulse · Available \(availStr) · Used \(usedStr) (\(snapshot.usedPercentage)%)"
+        button.toolTip = "MemPulse · Available \(availStr) · Used \(usedStr) (\(snapshot.usedPercentage)%) · Pressure \(snapshot.pressurePercent)%"
+    }
+
+    private static func drawDualLineStats(
+        snapshot: MemorySnapshot,
+        isCleaning: Bool
+    ) -> NSImage {
+        let topText = isCleaning ? "CLEAN" : "\(snapshot.usedPercentage)%"
+        let availGB = Double(snapshot.availableBytes) / (1024.0 * 1024.0 * 1024.0)
+        let bottomText: String
+        if availGB >= 10.0 {
+            bottomText = String(format: "%.1fG", availGB)
+        } else if availGB >= 1.0 {
+            bottomText = String(format: "%.1fG", availGB)
+        } else {
+            let mb = Double(snapshot.availableBytes) / (1024.0 * 1024.0)
+            bottomText = String(format: "%.0fM", mb)
+        }
+
+        let size = NSSize(width: 38, height: 18)
+        let isAlertColor = snapshot.pressureLevel != .normal || isCleaning
+
+        let image = NSImage(size: size, flipped: false) { _ in
+            let accent = isAlertColor ? accentNSColor(snapshot.pressureLevel, isCleaning: isCleaning) : NSColor.labelColor
+
+            // Left vertical mini bar indicator
+            let trackRect = NSRect(x: 1.0, y: 2.0, width: 2.6, height: 14.0)
+            let trackPath = NSBezierPath(roundedRect: trackRect, xRadius: 1.3, yRadius: 1.3)
+            accent.withAlphaComponent(0.24).setFill()
+            trackPath.fill()
+
+            let fillRatio = CGFloat(max(0.12, min(1.0, snapshot.usedRatio)))
+            let fillRect = NSRect(x: 1.0, y: 2.0, width: 2.6, height: 14.0 * fillRatio)
+            let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: 1.3, yRadius: 1.3)
+            accent.withAlphaComponent(0.95).setFill()
+            fillPath.fill()
+
+            let topFont = NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .bold)
+            let botFont = NSFont.monospacedDigitSystemFont(ofSize: 8.2, weight: .semibold)
+
+            let topAttrs: [NSAttributedString.Key: Any] = [
+                .font: topFont,
+                .foregroundColor: accent.withAlphaComponent(0.96)
+            ]
+            let botAttrs: [NSAttributedString.Key: Any] = [
+                .font: botFont,
+                .foregroundColor: accent.withAlphaComponent(isAlertColor ? 0.90 : 0.78)
+            ]
+
+            (topText as NSString).draw(at: NSPoint(x: 6.0, y: 8.8), withAttributes: topAttrs)
+            (bottomText as NSString).draw(at: NSPoint(x: 6.0, y: 0.4), withAttributes: botAttrs)
+            return true
+        }
+        image.isTemplate = !isAlertColor
+        return image
     }
 
     private static func drawMiniCapsuleGauge(
@@ -68,7 +130,7 @@ public enum StatusBarIconRenderer {
     ) -> NSImage {
         let size = NSSize(width: 22, height: 14)
         let isAlertColor = pressureLevel != .normal || isCleaning
-        let image = NSImage(size: size, flipped: false) { rect in
+        let image = NSImage(size: size, flipped: false) { _ in
             let barRect = NSRect(x: 1, y: 2.5, width: 20, height: 9)
             let outerPath = NSBezierPath(roundedRect: barRect, xRadius: 3.2, yRadius: 3.2)
 

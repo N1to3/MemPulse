@@ -37,24 +37,23 @@ Modern Macs with Apple Silicon manage memory very differently from older systems
 
 ## Key Features
 
-### 1. Jitter-Free Menu Bar Telemetry
-- **5 live menu bar styles**: Mini Progress Bar + Available RAM, Chip Icon + Available RAM, Chip Icon + Used %, Used/Total, or Minimal Circular Gauge.
+### 1. Jitter-Free Menu Bar Telemetry & Global Hotkeys
+- **6 live menu bar styles**: Mini Progress Bar + Available RAM, **Dual-Line Compact (`Used% + Available`, ideal for notch MacBooks)**, Chip Icon + Available RAM, Chip Icon + Used %, Used/Total, or Minimal Circular Gauge.
 - Strictly rendered with **monospaced digits** (`monospacedDigitSystemFont`) so neighboring menu bar icons never jump horizontally.
-- **Left-click** opens the frosted-glass dashboard popover; **right-click** provides instant actions (Quick Refresh, Deep Purge, Compact/Detailed toggle, Standalone Window, Check for Updates, Quit).
+- Native zero-permission **Global Hotkeys** (`⌥⌘M` to toggle panel, `⌥⌘K` to run Smart Clean) plus an enhanced **right-click** menu with **Top 3 Memory Hogs quick actions**, Smart Clean, and diagnostic report export.
 
-### 2. Activity Monitor–Accurate Breakdown & Live Trend
-- Multi-segment animated circular ring gauge (click center to switch between **Available GB** and **Used %**).
-- Exact macOS breakdown: **App Memory**, **Wired Memory**, **Compressed Memory** (with live compression ratio e.g. `2.2x`), **Cached Files**, and **Encrypted Swap Used / Total**.
-- Real-time **Kernel Memory Pressure** (`Normal` / `Warning` / `Critical` + exact %) directly from `kern.memorystatus_vm_pressure_level` & `kern.memorystatus_level`, plotted on a live 2-minute gradient sparkline.
+### 2. Activity Monitor–Accurate Breakdown & Interactive Trend
+- Multi-segment glowing circular ring gauge (click center to cycle between **Available GB**, **Used %**, and **Pressure %**).
+- Exact macOS breakdown: **App Memory**, **Wired Memory**, **Compressed Memory** (with live compression ratio & saved GB), **Cached Files**, and **Encrypted Swap Used / Total** — hover any tile to highlight its bar segment and view diagnostic details.
+- Real-time **Kernel Memory Pressure** plotted on an interactive 2-minute gradient sparkline with **hover scrubbing** to inspect historical snapshots.
 
-### 3. Quick Refresh & Passwordless Deep Purge
-- **Quick Refresh (Zero Password)**: Safe, bounded userspace VM reclaim with real-time kernel pressure and Swap tripwires — immediately stops and releases if memory pressure rises or Swap increases, preventing freezes.
-- **Deep Purge (One-Time Authorization)**: Flushes kernel disk buffer caches via native `/usr/sbin/purge`. Authorize **once** via Touch ID / admin password to write a tightly scoped, `visudo`-validated drop-in rule (`/etc/sudoers.d/mempulse-purge` strictly allowing only `/usr/sbin/purge ""` with no arguments). Future Deep Purges run in one click with zero password prompts — and can be revoked anytime in Preferences.
+### 3. Adaptive Multi-Stage Smart Clean & Passwordless Deep Purge
+- **Adaptive Smart Clean**: Automatically runs zero-allocation kernel `/usr/sbin/purge` when passwordless auth is configured, or executes fine-grained 32 MB userspace cache eviction with **plateau early-stop** and a **strict 16 MB Swap guard**, complete with a persistent post-clean analytics strip and cumulative session stats.
+- **Deep Purge (One-Time Authorization)**: Flushes kernel disk buffer caches via native `/usr/sbin/purge`. Authorize **once** via Touch ID / admin password to write a tightly scoped, `visudo`-validated drop-in rule (`/etc/sudoers.d/mempulse-purge` strictly allowing only `/usr/sbin/purge ""`). Revocable anytime in Preferences.
 
-### 4. Smart Memory Hogs Grouping
-- Measures real physical memory footprint (`ri_phys_footprint`), not misleading legacy RSS.
-- Automatically rolls up multi-process apps (Google Chrome, VS Code, Electron, Safari WebKit helpers) into a single clean expandable row showing process count and combined footprint.
-- Hover to **Quit** or **Force Quit** individual apps or runaway child helpers — while automatically protecting critical macOS processes (`loginwindow`, `WindowServer`, `Finder`, `Dock`) from accidental termination.
+### 4. Smart Memory Hogs Grouping, Growth Detector & Power Actions
+- Measures real physical memory footprint (`ri_phys_footprint`), rolling up multi-process apps (Chrome, VS Code, Electron, Safari) into clean expandable rows while tracking a 6-minute rolling baseline to flag **rapidly growing apps (`↑ +MB`)** and surface honest Smart Advisor tips.
+- Includes **Restart App (Quit & Relaunch)**, Bring to Front, Reveal in Finder, Privacy-Redacted Markdown Diagnostic Snapshot copy, Quit / Force Quit, and built-in critical macOS system process protection.
 
 ### 5. Inactive Apps Detection & Whitelist
 - Tracks real foreground app activations via `NSWorkspace` notifications to measure true background idle time.

@@ -28,10 +28,12 @@ echo "==> [1/6] Running mandatory pre-release security & privacy audit..."
 "$ROOT_DIR/Scripts/security_check.sh"
 
 echo "==> [2/6] Running test suite..."
+TEST_SCRATCH="$(mktemp -d)"
+trap 'rm -rf "$TEST_SCRATCH"' EXIT
 if [[ -d "/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing" ]]; then
-    swift test -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
+    swift test --disable-index-store --scratch-path "$TEST_SCRATCH" -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
 else
-    swift test
+    swift test --disable-index-store --scratch-path "$TEST_SCRATCH"
 fi
 
 echo "==> [3/6] Updating VERSION to ${NEW_VERSION}..."

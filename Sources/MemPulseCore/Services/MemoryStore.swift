@@ -12,11 +12,19 @@ public final class MemoryStore: ObservableObject {
     @Published public private(set) var appGroups: [AppMemoryGroup] = []
     @Published public private(set) var processes: [ProcessMemoryItem] = []
     @Published public private(set) var idleApps: [IdleAppInfo] = []
+    @Published public private(set) var currentAdvice: MemoryAdvice?
+    @Published public private(set) var dismissedAdviceID: String?
 
     @Published public private(set) var isCleaning: Bool = false
     @Published public private(set) var cleaningMode: MemoryCleanMode?
+    @Published public private(set) var cleanStage: MemoryCleanStage = .preparing
     @Published public private(set) var cleanProgress: Double = 0
     @Published public private(set) var lastCleanResult: MemoryCleanResult?
+    @Published public private(set) var isCleanSummaryVisible: Bool = false
+    @Published public private(set) var cleanHistory: [MemoryCleanResult] = []
+    @Published public private(set) var sessionTotalReclaimedBytes: UInt64 = 0
+    @Published public private(set) var sessionCleanCount: Int = 0
+
     @Published public private(set) var isPasswordlessDeepPurgeEnabled: Bool = false
     @Published public private(set) var isUpdatingDeepPurgeAuth: Bool = false
     @Published public var toastMessage: String?
@@ -36,7 +44,11 @@ public final class MemoryStore: ObservableObject {
     private var sampleTick: Int = 0
     private var lastProcessSampleDate: Date?
 
-    /// Whether either the Popover or Standalone Window is currently visible
+    /// Rolling 6-minute footprint history per app group ID for rapid growth / leak detection
+    private var appFootprintTimeline: [String: [(timestamp: Date, bytes: UInt64)]] = [:]
+    private var lastTimelineRecordDate: Date?
+
+    /// Whether either the Popover or Standalone Window is currently visible (and not minimized)
     public var isUIVisible: Bool = false {
         didSet {
             if isUIVisible && !oldValue {
@@ -66,7 +78,6 @@ public final class MemoryStore: ObservableObject {
         self.idleTracker = idleTracker ?? IdleAppTracker()
         self.isPasswordlessDeepPurgeEnabled = DeepPurgeAuthManager.isPasswordlessConfigured()
 
-        // Forward settings & updater changes so SwiftUI views observing store stay synced
         resolvedSettings.objectWillChange
             .sink { [weak self] _ in
                 self?.objectWillChange.send()
@@ -99,6 +110,14 @@ public final class MemoryStore: ObservableObject {
                 self?.recomputeIdleAppsOnly()
             }
             .store(in: &cancellables)
+
+        resolvedSettings.$language
+            .dropFirst()
+            .sink { [weak self] newLang in
+                guard let self else { return }
+                self.recomputeAdvice(language: newLang)
+            }
+            .store(in: &cancellables)
     }
 
     deinit {
@@ -115,6 +134,22 @@ public final class MemoryStore: ObservableObject {
         flaggedIdleApps.reduce(0) { $0 &+ $1.memoryBytes }
     }
 
+    public var visibleAdvice: MemoryAdvice? {
+        guard let advice = currentAdvice else { return nil }
+        if advice.id == dismissedAdviceID && advice.severity != .critical {
+            return nil
+        }
+        return advice
+    }
+
+    public func dismissCurrentAdvice() {
+        dismissedAdviceID = currentAdvice?.id
+    }
+
+    public func dismissCleanSummary() {
+        isCleanSummaryVisible = false
+    }
+
     public func startMonitoring() {
         guard pollingTask == nil else { return }
         updateManager.scheduleBackgroundCheckIfDue(enabled: settings.autoCheckUpdates)
@@ -126,7 +161,7 @@ public final class MemoryStore: ObservableObject {
                 try? await Task.sleep(nanoseconds: intervalNs)
                 if Task.isCancelled { break }
                 let now = Date()
-                let backgroundProcessDue = self.lastProcessSampleDate.map { now.timeIntervalSince($0) >= 30 } ?? true
+                let backgroundProcessDue = self.lastProcessSampleDate.map { now.timeIntervalSince($0) >= 25 } ?? true
                 let shouldSampleProcesses = self.isUIVisible || backgroundProcessDue
                 await self.performSample(includeProcesses: shouldSampleProcesses)
             }
@@ -201,14 +236,15 @@ public final class MemoryStore: ObservableObject {
             let pid: Int32
             let processCount: Int
             let memoryBytes: UInt64
+            let deltaBytes: Int64
         }
 
         let demoSpecs: [DemoAppSpec] = [
-            DemoAppSpec(name: "Google Chrome", bundleID: "com.google.Chrome", path: "/Applications/Google Chrome.app", pid: 1024, processCount: 24, memoryBytes: 2_860 * mb),
-            DemoAppSpec(name: "Xcode", bundleID: "com.apple.dt.Xcode", path: "/Applications/Xcode.app", pid: 2048, processCount: 8, memoryBytes: 1_940 * mb),
-            DemoAppSpec(name: "Safari", bundleID: "com.apple.Safari", path: "/Applications/Safari.app", pid: 3072, processCount: 11, memoryBytes: 1_120 * mb),
-            DemoAppSpec(name: "Docker Desktop", bundleID: "com.docker.docker", path: "/Applications/Docker.app", pid: 4096, processCount: 6, memoryBytes: 840 * mb),
-            DemoAppSpec(name: "Music", bundleID: "com.apple.Music", path: "/System/Applications/Music.app", pid: 5120, processCount: 2, memoryBytes: 310 * mb)
+            DemoAppSpec(name: "Google Chrome", bundleID: "com.google.Chrome", path: "/Applications/Google Chrome.app", pid: 1024, processCount: 24, memoryBytes: 2_860 * mb, deltaBytes: Int64(380 * mb)),
+            DemoAppSpec(name: "Xcode", bundleID: "com.apple.dt.Xcode", path: "/Applications/Xcode.app", pid: 2048, processCount: 8, memoryBytes: 1_940 * mb, deltaBytes: 0),
+            DemoAppSpec(name: "Safari", bundleID: "com.apple.Safari", path: "/Applications/Safari.app", pid: 3072, processCount: 11, memoryBytes: 1_120 * mb, deltaBytes: 0),
+            DemoAppSpec(name: "Docker Desktop", bundleID: "com.docker.docker", path: "/Applications/Docker.app", pid: 4096, processCount: 6, memoryBytes: 840 * mb, deltaBytes: 0),
+            DemoAppSpec(name: "Music", bundleID: "com.apple.Music", path: "/System/Applications/Music.app", pid: 5120, processCount: 2, memoryBytes: 310 * mb, deltaBytes: 0)
         ]
 
         var groups: [AppMemoryGroup] = []
@@ -240,6 +276,7 @@ public final class MemoryStore: ObservableObject {
                     primaryPid: spec.pid,
                     childProcesses: children,
                     totalMemoryBytes: spec.memoryBytes,
+                    memoryDeltaBytes: spec.deltaBytes,
                     isUserApplication: true,
                     isCurrentProcess: false
                 )
@@ -247,6 +284,7 @@ public final class MemoryStore: ObservableObject {
         }
         self.appGroups = groups
         self.processes = allProcs
+        self.recomputeAdvice(language: settings.language)
     }
 
     public func performSample(includeProcesses: Bool) async {
@@ -274,7 +312,8 @@ public final class MemoryStore: ObservableObject {
         }
 
         if let procResult {
-            self.appGroups = procResult.appGroups
+            let annotatedGroups = annotateGroupsWithGrowthDelta(procResult.appGroups, now: snap.timestamp)
+            self.appGroups = annotatedGroups
             self.processes = procResult.processes
             self.lastProcessSampleDate = snap.timestamp
         }
@@ -287,10 +326,46 @@ public final class MemoryStore: ObservableObject {
             now: snap.timestamp
         )
         self.idleApps = updatedIdle
+        recomputeAdvice(language: settings.language)
 
         onSnapshotUpdated?(snap)
 
         evaluateAutomationAndAlerts(snapshot: snap, idleApps: updatedIdle)
+    }
+
+    private func annotateGroupsWithGrowthDelta(_ groups: [AppMemoryGroup], now: Date) -> [AppMemoryGroup] {
+        let shouldAppendPoint = lastTimelineRecordDate.map { now.timeIntervalSince($0) >= 12 } ?? true
+        let horizonSeconds: TimeInterval = 360 // 6-minute rolling window
+
+        if shouldAppendPoint {
+            lastTimelineRecordDate = now
+            var activeKeys: Set<String> = []
+            for g in groups.prefix(50) {
+                activeKeys.insert(g.id)
+                var series = appFootprintTimeline[g.id] ?? []
+                series.append((timestamp: now, bytes: g.totalMemoryBytes))
+                series.removeAll { now.timeIntervalSince($0.timestamp) > horizonSeconds }
+                appFootprintTimeline[g.id] = series
+            }
+            // Prune terminated groups so dictionary stays tiny
+            if appFootprintTimeline.count > 90 {
+                for key in appFootprintTimeline.keys where !activeKeys.contains(key) {
+                    appFootprintTimeline.removeValue(forKey: key)
+                }
+            }
+        }
+
+        return groups.map { group in
+            guard let series = appFootprintTimeline[group.id], let baseline = series.first else {
+                return group
+            }
+            // Compare against earliest sample in window (at least 15s old)
+            guard now.timeIntervalSince(baseline.timestamp) >= 15 else {
+                return group
+            }
+            let delta = Int64(group.totalMemoryBytes) - Int64(baseline.bytes)
+            return group.withMemoryDelta(delta)
+        }
     }
 
     private func recomputeIdleAppsOnly() {
@@ -302,15 +377,23 @@ public final class MemoryStore: ObservableObject {
             thresholdMinutes: settings.idleThresholdMinutes,
             now: Date()
         )
+        recomputeAdvice(language: settings.language)
+    }
+
+    private func recomputeAdvice(language: AppLanguage) {
+        currentAdvice = MemoryAdvisor.evaluate(
+            snapshot: snapshot,
+            appGroups: appGroups,
+            flaggedIdleApps: flaggedIdleApps,
+            language: language
+        )
     }
 
     private func evaluateAutomationAndAlerts(snapshot: MemorySnapshot, idleApps: [IdleAppInfo]) {
-        // Low memory alert
         if settings.lowMemoryAlertEnabled && (snapshot.pressureLevel == .warning || snapshot.pressureLevel == .critical) {
             NotificationManager.shared.notifyLowMemoryIfNeeded(snapshot: snapshot, language: settings.language)
         }
 
-        // Idle app alerts (only for apps using >= 150 MB to stay helpful)
         if settings.idleAlertEnabled {
             for app in idleApps where app.isOverThreshold && app.memoryBytes >= 150 * 1024 * 1024 {
                 NotificationManager.shared.notifyIdleAppIfNeeded(
@@ -321,14 +404,14 @@ public final class MemoryStore: ObservableObject {
             }
         }
 
-        // Auto-refresh when available RAM drops below threshold (5-minute cooldown)
+        // Auto-clean when available RAM drops below threshold (5-minute cooldown)
         if settings.autoCleanEnabled && !isCleaning {
             let thresholdBytes = UInt64(settings.autoCleanThresholdGB * 1024.0 * 1024.0 * 1024.0)
             let now = Date()
             let cooldownElapsed = lastAutoCleanDate.map { now.timeIntervalSince($0) >= 300 } ?? true
             if snapshot.availableBytes < thresholdBytes && cooldownElapsed {
                 lastAutoCleanDate = now
-                triggerClean(mode: .quickRefresh)
+                triggerClean(mode: .smartClean)
             }
         }
     }
@@ -366,28 +449,80 @@ public final class MemoryStore: ObservableObject {
         }
     }
 
-    public func triggerClean(mode: MemoryCleanMode, authorizePasswordlessFirst: Bool = false) {
+    public func triggerClean(
+        mode: MemoryCleanMode,
+        authorizePasswordlessFirst: Bool = false,
+        alsoQuitIdleApps: Bool? = nil
+    ) {
         guard !isCleaning else { return }
+        refreshDeepPurgeAuthStatus()
+
         isCleaning = true
         cleaningMode = mode
+        cleanStage = .preparing
         cleanProgress = 0.05
 
         let cleaner = self.cleaner
+        let telemetry = self.telemetry
         let language = self.settings.language
+        let passwordlessReady = self.isPasswordlessDeepPurgeEnabled
+        let shouldQuitIdle = alsoQuitIdleApps ?? (mode == .smartClean && settings.smartCleanIncludeIdleApps)
+        let idleTargets = shouldQuitIdle ? self.flaggedIdleApps : []
+
+        let stageHandler: @Sendable (MemoryCleanStage) -> Void = { [weak self] stage in
+            Task { @MainActor [weak self] in
+                self?.cleanStage = stage
+            }
+        }
         let progressHandler: @Sendable (Double) -> Void = { [weak self] progress in
             Task { @MainActor [weak self] in
                 self?.cleanProgress = progress
             }
         }
+
         cleanTask = Task { [weak self] in
+            let baselineBefore = telemetry.readSnapshot()
+            var quitCount = 0
+
+            if !idleTargets.isEmpty {
+                stageHandler(.quittingIdleApps)
+                for app in idleTargets {
+                    if let running = NSRunningApplication(processIdentifier: app.pid) {
+                        running.terminate()
+                        quitCount += 1
+                    }
+                }
+                if quitCount > 0 {
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                }
+            }
+
             let result: MemoryCleanResult
             switch mode {
+            case .smartClean:
+                result = await cleaner.runSmartClean(
+                    preferPasswordlessPurge: passwordlessReady,
+                    quitIdleCount: quitCount,
+                    baselineBefore: baselineBefore,
+                    onStage: stageHandler,
+                    onProgress: progressHandler
+                )
             case .quickRefresh:
-                result = await cleaner.runQuickRefresh(onProgress: progressHandler)
+                result = await cleaner.runQuickRefresh(
+                    modeOverride: .quickRefresh,
+                    baselineBefore: baselineBefore,
+                    quitIdleCount: quitCount,
+                    onStage: stageHandler,
+                    onProgress: progressHandler
+                )
             case .deepPurge:
                 result = await cleaner.runDeepPurge(
+                    modeOverride: .deepPurge,
                     authorizePasswordlessFirst: authorizePasswordlessFirst,
                     language: language,
+                    baselineBefore: baselineBefore,
+                    quitIdleCount: quitCount,
+                    onStage: stageHandler,
                     onProgress: progressHandler
                 )
             }
@@ -398,6 +533,16 @@ public final class MemoryStore: ObservableObject {
             self.cleanProgress = 0
             self.lastCleanResult = result
             self.refreshDeepPurgeAuthStatus()
+
+            if !result.wasCancelled && result.errorMessage == nil {
+                self.isCleanSummaryVisible = true
+                self.sessionCleanCount += 1
+                self.sessionTotalReclaimedBytes &+= result.reportedReclaimedBytes
+                self.cleanHistory.insert(result, at: 0)
+                if self.cleanHistory.count > 12 {
+                    self.cleanHistory.removeLast(self.cleanHistory.count - 12)
+                }
+            }
 
             await self.performSample(includeProcesses: true)
 
@@ -412,6 +557,86 @@ public final class MemoryStore: ObservableObject {
 
     public func cancelClean() {
         cleanTask?.cancel()
+    }
+
+    public func executeAdvice(_ advice: MemoryAdvice) {
+        guard let action = advice.action else { return }
+        switch action {
+        case .smartClean:
+            triggerClean(mode: .smartClean)
+        case .quitIdleApps:
+            quitAllIdleApps()
+        case .restartApp(let pid, let name, let bundlePath):
+            restartApp(pid: pid, name: name, appBundlePath: bundlePath)
+        case .inspectProcess:
+            break
+        }
+    }
+
+    public func activateApp(pid: Int32) {
+        if let app = NSRunningApplication(processIdentifier: pid) {
+            app.activate(options: [.activateAllWindows])
+        }
+    }
+
+    public func revealInFinder(path: String?) {
+        guard let path, !path.isEmpty else { return }
+        let url = URL(fileURLWithPath: path)
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    public func restartApp(pid: Int32, name: String, appBundlePath: String?) {
+        guard pid != ProcessInfo.processInfo.processIdentifier,
+              let appBundlePath,
+              !appBundlePath.isEmpty else { return }
+
+        let strings = L10n(settings.language)
+        showToast(strings.restartingAppToast(name))
+
+        let bundleURL = URL(fileURLWithPath: appBundlePath)
+        if let running = NSRunningApplication(processIdentifier: pid) {
+            running.terminate()
+        } else {
+            kill(pid, SIGTERM)
+        }
+
+        Task { [weak self] in
+            // Wait up to 4 seconds for graceful exit before relaunching
+            for _ in 0..<20 {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                if kill(pid, 0) != 0 {
+                    break
+                }
+            }
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            _ = try? await NSWorkspace.shared.openApplication(at: bundleURL, configuration: config)
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            await self?.performSample(includeProcesses: true)
+        }
+    }
+
+    public func copyProcessDiagnostics(name: String, pid: Int32, memoryBytes: UInt64, processCount: Int, path: String?) {
+        let mem = ByteFormatter.format(memoryBytes, decimals: 2)
+        let safePath = MemoryDiagnosticReportBuilder.redactPersonalPathTokens(in: path ?? "-")
+        let text = "\(name) (PID \(pid), \(processCount) procs) — \(mem) — \(safePath)"
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        showToast(L10n(settings.language).processInfoCopiedToast)
+    }
+
+    public func copySystemDiagnosticReport() {
+        let report = MemoryDiagnosticReportBuilder.buildMarkdownReport(
+            snapshot: snapshot,
+            appGroups: appGroups,
+            flaggedIdleApps: flaggedIdleApps,
+            lastClean: lastCleanResult,
+            version: updateManager.currentVersionString,
+            language: settings.language
+        )
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(report, forType: .string)
+        showToast(L10n(settings.language).diagnosticCopiedToast)
     }
 
     public func quitApp(pid: Int32) {

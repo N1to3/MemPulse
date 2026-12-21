@@ -28,19 +28,33 @@ RESOLVED_REPO="$(detect_github_repo)"
 
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/${APP_NAME}.app"
-CONTENTS_DIR="$APP_BUNDLE/Contents"
-MACOS_DIR="$CONTENTS_DIR/MacOS"
-RESOURCES_DIR="$CONTENTS_DIR/Resources"
 DMG_VERSIONED="$DIST_DIR/${APP_NAME}-${VERSION}-${ARCH}.dmg"
 DMG_LATEST="$DIST_DIR/${APP_NAME}.dmg"
 ZIP_VERSIONED="$DIST_DIR/${APP_NAME}-${VERSION}-${ARCH}.zip"
 CHECKSUMS_FILE="$DIST_DIR/SHA256SUMS.txt"
 
+# Use an ephemeral APFS staging workspace for scratch compilation & codesign so builds stored on
+# SMB/NAS volumes never fail with AppleDouble resource-fork codesign errors or leave 600MB+ .build caches.
+WORK_ROOT="$(mktemp -d)"
+CLEAN_SCRATCH="true"
+if [[ -n "${SPM_SCRATCH_PATH:-}" ]]; then
+    SCRATCH_DIR="$SPM_SCRATCH_PATH"
+    CLEAN_SCRATCH="false"
+else
+    SCRATCH_DIR="$WORK_ROOT/spm-build"
+fi
+trap 'rm -rf "$WORK_ROOT"' EXIT
+
+STAGE_APP="$WORK_ROOT/${APP_NAME}.app"
+CONTENTS_DIR="$STAGE_APP/Contents"
+MACOS_DIR="$CONTENTS_DIR/MacOS"
+RESOURCES_DIR="$CONTENTS_DIR/Resources"
+
 echo "==> [1/6] Building ${APP_NAME} v${VERSION} (${ARCH}, build ${BUILD_NUMBER})..."
 cd "$ROOT_DIR"
-swift build -c release
+swift build -c release --disable-index-store --scratch-path "$SCRATCH_DIR"
 
-BIN_PATH="$(swift build -c release --show-bin-path)/${APP_NAME}"
+BIN_PATH="$(swift build -c release --disable-index-store --scratch-path "$SCRATCH_DIR" --show-bin-path)/${APP_NAME}"
 if [[ ! -f "$BIN_PATH" ]]; then
     echo "ERROR: Release binary not found at $BIN_PATH" >&2
     exit 1
@@ -48,7 +62,7 @@ fi
 
 echo "==> [2/6] Generating macOS AppIcon.icns..."
 rm -rf "$APP_BUNDLE" "$DMG_VERSIONED" "$DMG_LATEST" "$ZIP_VERSIONED" "$CHECKSUMS_FILE"
-mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
+mkdir -p "$DIST_DIR" "$MACOS_DIR" "$RESOURCES_DIR"
 swift "$ROOT_DIR/Scripts/generate_icon.swift" "$RESOURCES_DIR/AppIcon.icns"
 
 echo "==> [3/6] Assembling ${APP_NAME}.app bundle..."
@@ -101,30 +115,38 @@ EOF
 printf "APPL????" > "$CONTENTS_DIR/PkgInfo"
 
 echo "==> [4/6] Signing bundle (ad-hoc)..."
-codesign --force --deep --sign - "$APP_BUNDLE"
-codesign --verify --deep --strict "$APP_BUNDLE"
+xattr -cr "$STAGE_APP" 2>/dev/null || true
+codesign --force --deep --sign - "$STAGE_APP"
+codesign --verify --deep --strict "$STAGE_APP"
 
 echo "==> [5/6] Packaging ZIP (for in-app one-click updater) and DMG..."
-ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_VERSIONED"
+ditto -c -k --sequesterRsrc --keepParent "$STAGE_APP" "$ZIP_VERSIONED"
 
-STAGING_DIR="$(mktemp -d)"
-trap 'rm -rf "$STAGING_DIR"' EXIT
-cp -R "$APP_BUNDLE" "$STAGING_DIR/"
-ln -s /Applications "$STAGING_DIR/Applications"
+DMG_STAGING="$WORK_ROOT/dmg-root"
+mkdir -p "$DMG_STAGING"
+cp -R "$STAGE_APP" "$DMG_STAGING/"
+ln -s /Applications "$DMG_STAGING/Applications"
 
 hdiutil create \
     -volname "$APP_NAME" \
-    -srcfolder "$STAGING_DIR" \
+    -srcfolder "$DMG_STAGING" \
     -ov \
     -format UDZO \
     "$DMG_VERSIONED" >/dev/null
 cp "$DMG_VERSIONED" "$DMG_LATEST"
+ditto --noextattr "$STAGE_APP" "$APP_BUNDLE"
+sync
+sleep 1
 
 echo "==> [6/6] Generating SHA256SUMS.txt..."
 (
     cd "$DIST_DIR"
     shasum -a 256 "$(basename "$DMG_VERSIONED")" "$(basename "$ZIP_VERSIONED")" > "$CHECKSUMS_FILE"
 )
+
+if [[ "$CLEAN_SCRATCH" == "false" ]]; then
+    echo "  (Retained custom SPM_SCRATCH_PATH at $SCRATCH_DIR)"
+fi
 
 echo ""
 echo "Build complete! (v${VERSION} · repo: ${RESOLVED_REPO:-<unset>})"

@@ -4,6 +4,26 @@ All notable changes to **MemPulse** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-21
+
+### Fixed / 问题修复
+- **Popover & Standalone Window Sizing / 弹窗与独立窗口打开及缩放修复**：
+  - Eliminated Combine `@Published` `willSet` stale-size race and `NSHostingController` auto-sizing constraint conflicts when switching between Detailed, Compact, and Preferences views.
+  - Fixed status bar left-click re-open race caused by `.transient` mouseDown dismissal before `leftMouseUp` action dispatch, and added `Esc` shortcut dismissal & active sheet protection.
+  - Enabled smooth top-anchored resize when toggling Compact mode inside Standalone Window, and fixed Dock restoration (`deminiaturize`) when minimized.
+
+### Added & Improved / 新增与优化
+- **Adaptive Multi-Stage Smart Clean / 多阶段自适应智能清理**：
+  - Automatically prefers zero-allocation kernel `/usr/sbin/purge` when passwordless rule is configured, or runs 32 MB fine-grained userspace cache eviction with **plateau early-stop** and a **strict 16 MB Swap guard** (4x tighter protection).
+  - Live cleaning stage indicators, reclaimable cache estimate pill, persistent post-clean analytics strip (cache flushed, pressure drop, duration), and cumulative session stats.
+- **Interactive UI & Dual-Line Menu Bar Style / 交互视觉升级与双行状态栏样式**：
+  - Added **Dual-Line Compact (`Used% + Available`)** menu bar style designed for MacBook notch displays.
+  - Upgraded Ring Gauge with ambient pressure glow and 3-way metric toggle (`Available` / `Used %` / `Pressure %`), interactive hover scrubbing on the 2-minute Live Trend sparkline, and hover-linked Memory Breakdown diagnostic captions.
+- **Practical Power Features / 实用增强功能**：
+  - **Rapid Memory Growth Detector & Smart Advisor**: Rolling 6-minute per-app footprint tracker with `↑ +MB` growth badges, `Growing` filter tab, and honest contextual optimization advice.
+  - **Power Process Inspector & Menu Bar Quick Hogs**: Right-click / `⋯` actions to **Bring to Front**, **Restart App (Quit & Relaunch)**, **Reveal in Finder**, **Toggle Idle Whitelist**, and **Copy Process Info**, plus a **Top 3 Memory Hogs** submenu in the status bar context menu.
+  - **Zero-Permission Global Hotkeys & Privacy-Safe Report**: Native Carbon global shortcuts (`⌥⌘M` toggle panel, `⌥⌘K` Smart Clean) and one-click redacted Markdown diagnostic snapshot export.
+
 ## [1.0.0] - 2026-12-09
 
 ### Added / 新增功能

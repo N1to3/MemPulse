@@ -35,32 +35,27 @@ public struct DashboardView: View {
 
     public var body: some View {
         ZStack(alignment: .bottom) {
-            VStack(spacing: 10) {
+            VStack(spacing: 9) {
                 headerBar
 
                 if !showPreferences, let release = store.updateManager.state.availableRelease {
                     updateAvailableBanner(release: release)
-                        .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
                 if showPreferences {
                     PreferencesView(store: store) {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            showPreferences = false
-                        }
+                        showPreferences = false
                     }
-                    .transition(.opacity.combined(with: .move(edge: .trailing)))
                 } else if store.settings.layoutMode == .compact {
                     CompactDashboardView(store: store)
-                        .transition(.opacity)
                 } else {
                     detailedContent
-                        .transition(.opacity)
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.top, isStandaloneWindow ? 6 : 12)
-            .padding(.bottom, 12)
+            .padding(.top, isStandaloneWindow ? 6 : 11)
+            .padding(.bottom, 11)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
             // Floating toast overlay
             if let toast = store.toastMessage {
@@ -87,9 +82,7 @@ public struct DashboardView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(.spring(response: 0.34, dampingFraction: 0.85), value: store.toastMessage)
-        .animation(.easeInOut(duration: 0.2), value: showPreferences)
-        .animation(.easeInOut(duration: 0.2), value: store.settings.layoutMode)
+        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: store.toastMessage)
         .preferredColorScheme(preferredScheme)
     }
 
@@ -102,7 +95,7 @@ public struct DashboardView: View {
     }
 
     private var headerBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             if showPreferences {
                 Button {
                     showPreferences = false
@@ -137,29 +130,40 @@ public struct DashboardView: View {
                                 )
                             )
                             .frame(width: 24, height: 24)
+                            .shadow(color: ThemePalette.accentStart.opacity(0.25), radius: 3, y: 1)
                         Image(systemName: "memorychip.fill")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(.white)
                     }
 
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(spacing: 5) {
-                            Text(strings.appName)
-                                .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                            Text(totalRAMBadge)
-                                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 5.5)
-                                .padding(.vertical, 1.5)
-                                .background(Capsule().fill(Color.primary.opacity(0.08)))
-                        }
+                    HStack(spacing: 5) {
+                        Text(strings.appName)
+                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                            .lineLimit(1)
+                        Text(totalRAMBadge)
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(Color.primary.opacity(0.08)))
+                            .lineLimit(1)
                     }
                 }
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 // Toolbar controls
                 HStack(spacing: 2) {
+                    // Copy Privacy-Safe Diagnostic Snapshot
+                    Button {
+                        store.copySystemDiagnosticReport()
+                    } label: {
+                        Image(systemName: "doc.on.clipboard")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .buttonStyle(SubtleIconButtonStyle())
+                    .help(strings.copyDiagnosticReport)
+
                     // Compact / Detailed toggle
                     Button {
                         store.settings.layoutMode = store.settings.layoutMode == .detailed ? .compact : .detailed
@@ -225,18 +229,19 @@ public struct DashboardView: View {
     }
 
     private var detailedContent: some View {
-        VStack(spacing: 10) {
-            // Hero Ring Gauge + Live Sparkline Card
+        VStack(spacing: 9) {
+            // Hero Ring Gauge + Interactive Live Sparkline Card
             HStack(spacing: 14) {
                 MemoryRingGaugeView(
                     snapshot: store.snapshot,
                     isCleaning: store.isCleaning,
+                    cleanStage: store.cleanStage,
                     cleanProgress: store.cleanProgress,
                     displayMetric: store.settings.gaugeMetric,
                     language: store.settings.language,
-                    size: 118,
+                    size: 116,
                     onToggleMetric: {
-                        store.settings.gaugeMetric = store.settings.gaugeMetric == .available ? .usedPercent : .available
+                        store.settings.gaugeMetric = store.settings.gaugeMetric.next
                     }
                 )
 
@@ -246,26 +251,34 @@ public struct DashboardView: View {
                     language: store.settings.language
                 )
             }
-            .glassCard(cornerRadius: 14, padding: 12)
+            .glassCard(cornerRadius: 14, padding: 11)
 
-            // Memory Breakdown Bar + 5 Cards
+            // Memory Breakdown Bar + 5 Interactive Tiles + Caption
             MemoryBreakdownView(
                 snapshot: store.snapshot,
                 language: store.settings.language,
                 compact: false
             )
-            .glassCard(cornerRadius: 13, padding: 11)
+            .glassCard(cornerRadius: 13, padding: 10)
 
-            // Action Bar: Quick Refresh + Deep Purge
+            // Action Bar: Smart Clean + Deep Purge + Post-Clean Analytics Strip
             ActionBarView(store: store, compact: false)
+
+            // Contextual Smart Memory Advisor Banner (only appears when actionable)
+            if let advice = store.visibleAdvice {
+                smartAdvisorCard(advice)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
 
             // Bottom tabbed panel: Memory Hogs / Inactive Apps
             VStack(spacing: 8) {
+                let growingCount = store.appGroups.filter { $0.isRapidlyGrowing && !$0.isProtectedSystemProcess }.count
                 HStack(spacing: 4) {
                     tabButton(
                         title: strings.memoryHogsTab,
                         icon: "flame.fill",
-                        badgeCount: nil,
+                        badgeCount: growingCount > 0 ? growingCount : nil,
+                        badgeColor: ThemePalette.swapMemory,
                         isSelected: selectedTab == .memoryHogs
                     ) {
                         selectedTab = .memoryHogs
@@ -275,6 +288,7 @@ public struct DashboardView: View {
                         title: strings.inactiveAppsTab,
                         icon: "moon.zzz.fill",
                         badgeCount: store.flaggedIdleApps.isEmpty ? nil : store.flaggedIdleApps.count,
+                        badgeColor: ThemePalette.wiredMemory,
                         isSelected: selectedTab == .inactiveApps
                     ) {
                         selectedTab = .inactiveApps
@@ -297,10 +311,83 @@ public struct DashboardView: View {
         }
     }
 
+    @ViewBuilder
+    private func smartAdvisorCard(_ advice: MemoryAdvice) -> some View {
+        let tint = adviceColor(advice.severity)
+        HStack(spacing: 8) {
+            Image(systemName: advice.icon)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(tint.opacity(0.15)))
+
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(advice.title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                Text(advice.subtitle)
+                    .font(.system(size: 9.8))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.9)
+            }
+
+            Spacer(minLength: 4)
+
+            if let actionTitle = advice.actionTitle, advice.action != nil {
+                Button {
+                    store.executeAdvice(advice)
+                } label: {
+                    Text(actionTitle)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4.5)
+                        .background(Capsule().fill(tint))
+                }
+                .buttonStyle(.plain)
+            }
+
+            if advice.severity != .critical {
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        store.dismissCurrentAdvice()
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: 16, height: 16)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(tint.opacity(colorScheme == .dark ? 0.13 : 0.08))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(tint.opacity(0.28), lineWidth: 0.8)
+                }
+        }
+    }
+
+    private func adviceColor(_ severity: MemoryAdviceSeverity) -> Color {
+        switch severity {
+        case .info: return ThemePalette.appMemory
+        case .opportunity: return ThemePalette.cachedFiles
+        case .warning: return ThemePalette.wiredMemory
+        case .critical: return ThemePalette.swapMemory
+        }
+    }
+
     private func tabButton(
         title: String,
         icon: String,
         badgeCount: Int?,
+        badgeColor: Color,
         isSelected: Bool,
         action: @escaping () -> Void
     ) -> some View {
@@ -317,7 +404,7 @@ public struct DashboardView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
-                        .background(Capsule().fill(ThemePalette.wiredMemory))
+                        .background(Capsule().fill(badgeColor))
                 }
             }
             .frame(maxWidth: .infinity)
